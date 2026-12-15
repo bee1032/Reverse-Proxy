@@ -33,6 +33,7 @@ type Backend struct {
 	Proxy       *httputil.ReverseProxy
 	Online      atomic.Bool
 	Connections atomic.Int64
+	Weight      int
 }
 
 var (
@@ -45,6 +46,8 @@ var (
 	LOADKEY         string
 	BACKEND_SERVERS string
 )
+
+var weightedBackends []*Backend
 
 func main() {
 	mux := http.NewServeMux()
@@ -104,7 +107,10 @@ func main() {
 			log.Fatal(err)
 		}
 
-		b := &Backend{URL: target}
+		b := &Backend{
+			URL:    target,
+			Weight: len(backends) + 1,
+		}
 		b.Proxy = httputil.NewSingleHostReverseProxy(target)
 		b.Proxy.Transport = transport
 		b.Proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -119,6 +125,8 @@ func main() {
 	if len(backends) == 0 {
 		log.Fatal("No backend servers configured")
 	}
+
+	buildWeightedBackends()
 
 	mux.HandleFunc("GET /v1/health/", healthcheck)
 
@@ -139,19 +147,23 @@ func main() {
 }
 
 func nextBackend() *Backend {
-	var selected *Backend
+	n := uint64(len(weightedBackends))
 
-	for _, b := range backends {
-		if !b.Online.Load() {
-			continue
-		}
+	if n == 0 {
+		return nil
+	}
 
-		if selected == nil || b.Connections.Load() < selected.Connections.Load() {
-			selected = b
+	index := current.Add(1) - 1
+
+	for i := uint64(0); i < n; i++ {
+		b := weightedBackends[(index+i)%n]
+
+		if b.Online.Load() {
+			return b
 		}
 	}
 
-	return selected
+	return nil
 }
 
 func anyOnline() bool {
@@ -161,6 +173,20 @@ func anyOnline() bool {
 		}
 	}
 	return false
+}
+
+func buildWeightedBackends() {
+	weightedBackends = nil
+
+	for _, b := range backends {
+		if b.Weight <= 0 {
+			continue
+		}
+
+		for i := 0; i < b.Weight; i++ {
+			weightedBackends = append(weightedBackends, b)
+		}
+	}
 }
 
 func proxyRequest(w http.ResponseWriter, r *http.Request) {
