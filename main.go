@@ -24,6 +24,8 @@ type HealthBody struct {
 
 var IsOnline = false
 
+var IsLoadOnline = false
+
 var Mainkey = "hello"
 
 func main() {
@@ -81,29 +83,47 @@ func Response(w http.ResponseWriter, Code int, Message string, Status bool) {
 
 func healthcheck(w http.ResponseWriter, r *http.Request) {
 	TestKey := r.Header.Get("Key")
+	Load := r.Header.Get("Load")
+	LoadKey := r.Header.Get("LoadKey")
 
 	var body HealthBody
 	SecretKey := os.Getenv("SECRETKEY")
+	LoadKeyenv := os.Getenv("LOADKEY")
+
+	if Load == "true" {
+		if LoadKey == LoadKeyenv {
+			IsLoadOnline = true
+			w.Header().Set("Content-Type", "application/json")
+			Response(w, http.StatusAccepted, "Load online", true)
+			return
+		}
+	}
+
+	if TestKey == "" {
+		w.Header().Set("Content-Type", "application/json")
+		Response(w, http.StatusBadRequest, "No Key", false)
+		return
+	}
 
 	err := json.NewDecoder(r.Body).Decode(&body)
 	if err != nil {
-		Response(w, http.StatusBadRequest, "Invalid JSON body", false)
+		Response(w, http.StatusBadRequest, "Invalid json body", false)
 		return
 	}
 
 	if TestKey != SecretKey {
 		w.Header().Set("Content-Type", "application/json")
-		Response(w, http.StatusUnauthorized, "You Do have the right access key.", false)
+		Response(w, http.StatusUnauthorized, "Wrong Key", false)
 		return
 	}
 
 	if body.Status == true {
 		w.Header().Set("Content-Type", "application/json")
-		Response(w, http.StatusOK, "Online", true)
+		Response(w, http.StatusAccepted, "Online", true)
 		IsOnline = true
 	} else {
 		w.Header().Set("Content-Type", "application/json")
-		Response(w, http.StatusOK, "Offline", true)
+		Response(w, http.StatusAccepted, "Offline", false)
 		IsOnline = false
 	}
 }
