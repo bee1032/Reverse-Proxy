@@ -29,9 +29,10 @@ type HealthBody struct {
 }
 
 type Backend struct {
-	URL    *url.URL
-	Proxy  *httputil.ReverseProxy
-	Online atomic.Bool
+	URL         *url.URL
+	Proxy       *httputil.ReverseProxy
+	Online      atomic.Bool
+	Connections atomic.Int64
 }
 
 var (
@@ -121,14 +122,7 @@ func main() {
 
 	mux.HandleFunc("GET /v1/health/", healthcheck)
 
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		b := nextBackend()
-		if b == nil {
-			writeUnavailable(w)
-			return
-		}
-		b.Proxy.ServeHTTP(w, r)
-	})
+	mux.HandleFunc("/", proxyRequest)
 
 	log.Printf("Proxy listening on %s with %d backends", PROXYPORT, len(backends))
 
@@ -145,17 +139,19 @@ func main() {
 }
 
 func nextBackend() *Backend {
-	n := uint64(len(backends))
-	start := current.Add(1) - 1
+	var selected *Backend
 
-	for i := uint64(0); i < n; i++ {
-		b := backends[(start+i)%n]
-		if b.Online.Load() {
-			return b
+	for _, b := range backends {
+		if !b.Online.Load() {
+			continue
+		}
+
+		if selected == nil || b.Connections.Load() < selected.Connections.Load() {
+			selected = b
 		}
 	}
 
-	return nil
+	return selected
 }
 
 func anyOnline() bool {
@@ -165,6 +161,20 @@ func anyOnline() bool {
 		}
 	}
 	return false
+}
+
+func proxyRequest(w http.ResponseWriter, r *http.Request) {
+	b := nextBackend()
+
+	if b == nil {
+		writeUnavailable(w)
+		return
+	}
+
+	b.Connections.Add(1)
+	defer b.Connections.Add(-1)
+
+	b.Proxy.ServeHTTP(w, r)
 }
 
 func writeUnavailable(w http.ResponseWriter) {

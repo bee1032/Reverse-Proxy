@@ -5,9 +5,16 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 )
 
 func main() {
+	port := "8081"
+
+	if len(os.Args) > 1 {
+		port = os.Args[1]
+	}
+
 	target, err := url.Parse("http://localhost:3000")
 	if err != nil {
 		log.Fatal(err)
@@ -15,17 +22,13 @@ func main() {
 
 	proxy := httputil.NewSingleHostReverseProxy(target)
 
-	proxy.ModifyResponse = func(resp *http.Response) error {
-		server := resp.Header.Get("X-Backend-Server")
-
-		log.Printf("Request handled by: %s", server)
-
-		return nil
-	}
-
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		proxy.ServeHTTP(w, r)
 	})
 
-	log.Fatal(http.ListenAndServe(":8081", nil))
+	addr := ":" + port
+
+	log.Printf("Reverse proxy listening on %s", addr)
+
+	log.Fatal(http.ListenAndServe(addr, nil))
 }
