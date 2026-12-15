@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -10,6 +9,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -28,17 +28,25 @@ type HealthBody struct {
 	Status bool `json:"status"`
 }
 
-var (
-	IsOnline     atomic.Bool
-	IsLoadOnline atomic.Bool
+type Backend struct {
+	URL    *url.URL
+	Proxy  *httputil.ReverseProxy
+	Online atomic.Bool
+}
 
-	TARGETPORT string
-	PROXYPORT  string
-	SECRETKEY  string
-	LOADKEY    string
+var (
+	backends []*Backend
+	current  atomic.Uint64
+
+	TARGETPORT      string
+	PROXYPORT       string
+	SECRETKEY       string
+	LOADKEY         string
+	BACKEND_SERVERS string
 )
 
 func main() {
+	mux := http.NewServeMux()
 	var err3 error
 	unavailableBody, err3 = json.Marshal(ErrorFormat{
 		Code:    http.StatusBadGateway,
@@ -59,46 +67,104 @@ func main() {
 	PROXYPORT = os.Getenv("PROXYPORT")
 	SECRETKEY = os.Getenv("SECRETKEY")
 	LOADKEY = os.Getenv("LOADKEY")
+	BACKEND_SERVERS = os.Getenv("BACKEND_SERVERS")
 
-	target, err := url.Parse(fmt.Sprintf("http://localhost:%s", TARGETPORT))
-	if err != nil {
-		log.Fatal(err)
+	if BACKEND_SERVERS == "" {
+		BACKEND_SERVERS = fmt.Sprintf("http://localhost:%s", TARGETPORT)
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(target)
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
 
-	proxy.Transport = &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		MaxIdleConns:        200,
-		MaxIdleConnsPerHost: 100,
-		IdleConnTimeout:     90 * time.Second,
-		ForceAttemptHTTP2:   true,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+
+		MaxIdleConns:          200,
+		MaxIdleConnsPerHost:   100,
+		MaxConnsPerHost:       200,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+
+		ForceAttemptHTTP2: true,
 	}
 
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		IsOnline.Store(true)
-		writeUnavailable(w)
-	}
+	for _, raw := range strings.Split(BACKEND_SERVERS, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
 
-	http.HandleFunc("POST /v1/health/", healthcheck)
+		target, err := url.Parse(raw)
+		if err != nil {
+			log.Fatal(err)
+		}
 
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if IsOnline.Load() {
-			proxy.ServeHTTP(w, r)
-		} else {
-			IsOnline.Store(false)
+		b := &Backend{URL: target}
+		b.Proxy = httputil.NewSingleHostReverseProxy(target)
+		b.Proxy.Transport = transport
+		b.Proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+			b.Online.Store(false)
 			writeUnavailable(w)
 		}
+
+		backends = append(backends, b)
+		go startHealth(b, 5*time.Second)
+	}
+
+	if len(backends) == 0 {
+		log.Fatal("No backend servers configured")
+	}
+
+	mux.HandleFunc("GET /v1/health/", healthcheck)
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		b := nextBackend()
+		if b == nil {
+			writeUnavailable(w)
+			return
+		}
+		b.Proxy.ServeHTTP(w, r)
 	})
 
-	go startHealth(target.String(), 5*time.Second)
+	log.Printf("Proxy listening on %s with %d backends", PROXYPORT, len(backends))
 
-	log.Printf("Proxy listening on %s", PROXYPORT)
+	server := &http.Server{
+		Addr:              ":" + PROXYPORT,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
-	if err := http.ListenAndServe(":"+PROXYPORT, nil); err != nil {
+	if err := server.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func nextBackend() *Backend {
+	n := uint64(len(backends))
+	start := current.Add(1) - 1
+
+	for i := uint64(0); i < n; i++ {
+		b := backends[(start+i)%n]
+		if b.Online.Load() {
+			return b
+		}
+	}
+
+	return nil
+}
+
+func anyOnline() bool {
+	for _, b := range backends {
+		if b.Online.Load() {
+			return true
+		}
+	}
+	return false
 }
 
 func writeUnavailable(w http.ResponseWriter) {
@@ -119,66 +185,36 @@ func Response(w http.ResponseWriter, Code int, Message string, Status bool) {
 }
 
 func healthcheck(w http.ResponseWriter, r *http.Request) {
-	TestKey := r.Header.Get("Key")
-	Load := r.Header.Get("Load")
-	LoadKey := r.Header.Get("LoadKey")
-
-	var body HealthBody
-
-	if Load == "true" {
-		if LoadKey == LOADKEY {
-			IsLoadOnline.Store(true)
-			w.Header().Set("Content-Type", "application/json")
-			Response(w, http.StatusAccepted, "Load online", true)
-			return
-		}
-	}
-
-	if TestKey == "" {
-		w.Header().Set("Content-Type", "application/json")
-		Response(w, http.StatusBadRequest, "No Key", false)
-		return
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			Response(w, http.StatusRequestEntityTooLarge, "Body too large", false)
-			return
-		}
-		writeUnavailable(w)
-		return
-	}
-
-	if TestKey != SECRETKEY {
-		w.Header().Set("Content-Type", "application/json")
-		Response(w, http.StatusUnauthorized, "Wrong Key", false)
-		return
-	}
-
-	if body.Status == true {
-		w.Header().Set("Content-Type", "application/json")
+	if anyOnline() {
 		Response(w, http.StatusAccepted, "Online", true)
-		IsOnline.Store(true)
 	} else {
-		w.Header().Set("Content-Type", "application/json")
-		Response(w, http.StatusAccepted, "Offline", false)
-		IsOnline.Store(false)
+		Response(w, http.StatusServiceUnavailable, "Offline", false)
 	}
 }
 
-func startHealth(targetURL string, interval time.Duration) {
-	client := &http.Client{Timeout: 2 * time.Second}
+func startHealth(b *Backend, interval time.Duration) {
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+	}
+
+	check := func() {
+		resp, err := client.Get(b.URL.String() + "/")
+		if err != nil {
+			b.Online.Store(false)
+			return
+		}
+
+		resp.Body.Close()
+
+		b.Online.Store(resp.StatusCode == http.StatusOK)
+	}
+
+	check()
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for range ticker.C {
-		resp, err := client.Get(targetURL + "/")
-		if err != nil || resp.StatusCode != http.StatusOK {
-			IsOnline.Store(false)
-			continue
-		}
-		resp.Body.Close()
-		IsOnline.Store(true)
+		check()
 	}
 }
