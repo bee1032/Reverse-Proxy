@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -9,14 +11,18 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/signal"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/joho/godotenv"
 )
 
 var unavailableBody []byte
+var totalRequests atomic.Int64
+var balancers []*Balancer
 
 type ErrorFormat struct {
 	Code    int    `json:"code"`
@@ -28,12 +34,27 @@ type HealthBody struct {
 	Status bool `json:"status"`
 }
 
+type ConnectionsResponse struct {
+	Requests int64           `json:"requests"`
+	Backends []BackendStatus `json:"backends"`
+}
+
+type BackendStatus struct {
+	URL    string `json:"url"`
+	Online bool   `json:"online"`
+}
+
 type Backend struct {
 	URL         *url.URL
 	Proxy       *httputil.ReverseProxy
 	Online      atomic.Bool
 	Connections atomic.Int64
 	Weight      int
+}
+
+type Balancer struct {
+	URL    *url.URL
+	Online atomic.Bool
 }
 
 var (
@@ -75,6 +96,25 @@ func main() {
 
 	if BACKEND_SERVERS == "" {
 		BACKEND_SERVERS = fmt.Sprintf("http://localhost:%s", TARGETPORT)
+	}
+
+	for _, raw := range strings.Split(BACKEND_SERVERS, ",") {
+		raw = strings.TrimSpace(raw)
+
+		if raw == "" {
+			continue
+		}
+
+		target, err := url.Parse(raw)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		b := &Balancer{
+			URL: target,
+		}
+
+		go startBalancerHealth(b, 5*time.Second)
 	}
 
 	transport := &http.Transport{
@@ -128,9 +168,10 @@ func main() {
 
 	buildWeightedBackends()
 
+	mux.HandleFunc("GET /v1/info", connectionsHandler)
 	mux.HandleFunc("GET /v1/health/", healthcheck)
 
-	mux.HandleFunc("/", proxyRequest)
+	mux.Handle("/", trackConnections(http.HandlerFunc(proxyRequest)))
 
 	log.Printf("Proxy listening on %s with %d backends", PROXYPORT, len(backends))
 
@@ -141,9 +182,50 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	if err := server.ListenAndServe(); err != nil {
-		log.Fatal(err)
+	go func() {
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	<-ctx.Done()
+
+	log.Println("Shutting down...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Println("Forced shutdown:", err)
 	}
+
+	log.Println("Stopped")
+}
+
+func trackConnections(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalRequests.Add(1)
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func connectionsHandler(w http.ResponseWriter, r *http.Request) {
+	response := ConnectionsResponse{
+		Requests: totalRequests.Load(),
+	}
+
+	for _, b := range backends {
+		response.Backends = append(response.Backends, BackendStatus{
+			URL:    b.URL.String(),
+			Online: b.Online.Load(),
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
 }
 
 func nextBackend() *Backend {
@@ -243,6 +325,34 @@ func startHealth(b *Backend, interval time.Duration) {
 		resp.Body.Close()
 
 		b.Online.Store(resp.StatusCode == http.StatusOK)
+	}
+
+	check()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		check()
+	}
+}
+
+func startBalancerHealth(b *Balancer, interval time.Duration) {
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+	}
+
+	check := func() {
+		resp, err := client.Get(b.URL.String() + "/v1/health/")
+
+		if err != nil {
+			b.Online.Store(false)
+			return
+		}
+
+		resp.Body.Close()
+
+		b.Online.Store(resp.StatusCode == http.StatusAccepted)
 	}
 
 	check()
