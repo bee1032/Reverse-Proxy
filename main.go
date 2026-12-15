@@ -50,7 +50,7 @@ func main() {
 		Response(w, http.StatusBadGateway, "Backend server is unavailable", false)
 	}
 
-	http.HandleFunc("POST /v1/health/{key}", healthcheck)
+	http.HandleFunc("POST /v1/health/", healthcheck)
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if IsOnline == true {
@@ -80,7 +80,8 @@ func Response(w http.ResponseWriter, Code int, Message string, Status bool) {
 }
 
 func healthcheck(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
+	TestKey := r.Header.Get("Key")
+
 	var body HealthBody
 	SecretKey := os.Getenv("SECRETKEY")
 
@@ -90,7 +91,7 @@ func healthcheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if key != SecretKey {
+	if TestKey != SecretKey {
 		w.Header().Set("Content-Type", "application/json")
 		Response(w, http.StatusUnauthorized, "You Do have the right access key.", false)
 		return
