@@ -2,15 +2,21 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/joho/godotenv"
 )
+
+var unavailableBody []byte
 
 type ErrorFormat struct {
 	Code    int    `json:"code"`
@@ -22,52 +28,83 @@ type HealthBody struct {
 	Status bool `json:"status"`
 }
 
-var IsOnline = false
+var (
+	IsOnline     atomic.Bool
+	IsLoadOnline atomic.Bool
 
-var IsLoadOnline = false
-
-var Mainkey = "hello"
+	TARGETPORT string
+	PROXYPORT  string
+	SECRETKEY  string
+	LOADKEY    string
+)
 
 func main() {
+	var err3 error
+	unavailableBody, err3 = json.Marshal(ErrorFormat{
+		Code:    http.StatusBadGateway,
+		Message: "Backend server is unavailable",
+		Status:  false,
+	})
+
+	if err3 != nil {
+		log.Fatal(err3)
+	}
+
 	err2 := godotenv.Load()
 	if err2 != nil {
 		log.Fatal("Error loading .env file")
 	}
 
-	targetport := os.Getenv("TARGETPORT")
+	TARGETPORT = os.Getenv("TARGETPORT")
+	PROXYPORT = os.Getenv("PROXYPORT")
+	SECRETKEY = os.Getenv("SECRETKEY")
+	LOADKEY = os.Getenv("LOADKEY")
 
-	target, err := url.Parse(fmt.Sprintf("http://localhost:%s", targetport))
+	target, err := url.Parse(fmt.Sprintf("http://localhost:%s", TARGETPORT))
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	port := os.Getenv("PROXYPORT")
-
 	proxy := httputil.NewSingleHostReverseProxy(target)
 
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		log.Println("Backend connection failed:", err)
+	proxy.Transport = &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:        200,
+		MaxIdleConnsPerHost: 100,
+		IdleConnTimeout:     90 * time.Second,
+		ForceAttemptHTTP2:   true,
+	}
 
-		IsOnline = false
-		Response(w, http.StatusBadGateway, "Backend server is unavailable", false)
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		IsOnline.Store(true)
+		writeUnavailable(w)
 	}
 
 	http.HandleFunc("POST /v1/health/", healthcheck)
 
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if IsOnline == true {
+		if IsOnline.Load() {
 			proxy.ServeHTTP(w, r)
 		} else {
-			IsOnline = false
-			Response(w, http.StatusBadGateway, "Backend server is unavailable", false)
+			IsOnline.Store(false)
+			writeUnavailable(w)
 		}
 	})
 
-	log.Printf("Proxy listening on %s", port)
+	go startHealth(target.String(), 5*time.Second)
 
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
+	log.Printf("Proxy listening on %s", PROXYPORT)
+
+	if err := http.ListenAndServe(":"+PROXYPORT, nil); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func writeUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadGateway)
+	w.Write(unavailableBody)
 }
 
 func Response(w http.ResponseWriter, Code int, Message string, Status bool) {
@@ -87,12 +124,10 @@ func healthcheck(w http.ResponseWriter, r *http.Request) {
 	LoadKey := r.Header.Get("LoadKey")
 
 	var body HealthBody
-	SecretKey := os.Getenv("SECRETKEY")
-	LoadKeyenv := os.Getenv("LOADKEY")
 
 	if Load == "true" {
-		if LoadKey == LoadKeyenv {
-			IsLoadOnline = true
+		if LoadKey == LOADKEY {
+			IsLoadOnline.Store(true)
 			w.Header().Set("Content-Type", "application/json")
 			Response(w, http.StatusAccepted, "Load online", true)
 			return
@@ -105,13 +140,17 @@ func healthcheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := json.NewDecoder(r.Body).Decode(&body)
-	if err != nil {
-		Response(w, http.StatusBadRequest, "Invalid json body", false)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			Response(w, http.StatusRequestEntityTooLarge, "Body too large", false)
+			return
+		}
+		writeUnavailable(w)
 		return
 	}
 
-	if TestKey != SecretKey {
+	if TestKey != SECRETKEY {
 		w.Header().Set("Content-Type", "application/json")
 		Response(w, http.StatusUnauthorized, "Wrong Key", false)
 		return
@@ -120,10 +159,26 @@ func healthcheck(w http.ResponseWriter, r *http.Request) {
 	if body.Status == true {
 		w.Header().Set("Content-Type", "application/json")
 		Response(w, http.StatusAccepted, "Online", true)
-		IsOnline = true
+		IsOnline.Store(true)
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 		Response(w, http.StatusAccepted, "Offline", false)
-		IsOnline = false
+		IsOnline.Store(false)
+	}
+}
+
+func startHealth(targetURL string, interval time.Duration) {
+	client := &http.Client{Timeout: 2 * time.Second}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		resp, err := client.Get(targetURL + "/")
+		if err != nil || resp.StatusCode != http.StatusOK {
+			IsOnline.Store(false)
+			continue
+		}
+		resp.Body.Close()
+		IsOnline.Store(true)
 	}
 }
