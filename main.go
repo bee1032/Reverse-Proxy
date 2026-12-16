@@ -29,6 +29,9 @@ func main() {
 	Helpers.InitResponses()
 	Helpers.LoadConfig()
 
+	//  Not used for now -- bee 4:17 PM 12/16/26
+	//	sds.RegisterStorage()
+
 	if err := Helpers.StartBalancers(Helpers.BACKEND_SERVERS); err != nil {
 		log.Fatal(err)
 	}
