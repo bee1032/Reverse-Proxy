@@ -26,6 +26,10 @@ func main() {
 		proxy.ServeHTTP(w, r)
 	})
 
+	http.HandleFunc("/example23", func(w http.ResponseWriter, r *http.Request) {
+		proxy.ServeHTTP(w, r)
+	})
+
 	addr := ":" + port
 
 	log.Printf("Reverse proxy listening on %s", addr)
