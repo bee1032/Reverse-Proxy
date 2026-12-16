@@ -2,6 +2,8 @@ package main
 
 import (
 	"Reverse-Proxy/Helpers"
+	engine "Reverse-Proxy/Security"
+	"bytes"
 	"context"
 	"errors"
 	"log"
@@ -10,7 +12,18 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"golang.org/x/time/rate"
 )
+
+type filterWriter struct{}
+
+func (filterWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("TLS handshake error")) {
+		return len(p), nil
+	}
+	return os.Stderr.Write(p)
+}
 
 func main() {
 	Helpers.InitResponses()
@@ -26,6 +39,13 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
+
+	limiter := engine.NewRateLimiter(rate.Limit(2), 5)
+
+	limiter.Cleanup(5*time.Minute, 10*time.Minute)
+
+	wrappedMux := limiter.Middleware(mux)
+
 	mux.HandleFunc("GET /v1/info", Helpers.ConnectionsHandler)
 	mux.HandleFunc("GET /v1/health/", Helpers.Healthcheck)
 
@@ -35,13 +55,14 @@ func main() {
 
 	server := &http.Server{
 		Addr:              ":" + Helpers.PROXYPORT,
-		Handler:           mux,
+		Handler:           wrappedMux,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		ErrorLog:          log.New(filterWriter{}, "", log.LstdFlags),
 	}
 
 	go func() {
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := server.ListenAndServeTLS("localhost+1.pem", "localhost+1-key.pem"); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)
 		}
 	}()
