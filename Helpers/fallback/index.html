@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>502 Bad Gateway</title>
+  <style>
+    * { box-sizing: border-box; }
+
+    html, body {
+      width: 100%;
+      min-height: 100%;
+      margin: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      background: #fff;
+      color: #303030;
+      font-family: Arial, Helvetica, sans-serif;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .top-rule {
+      height: 63px;
+      flex: 0 0 63px;
+      border-bottom: 1px solid #eeeeee;
+    }
+
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 40px 24px;
+    }
+
+    .error-content {
+      width: 100%;
+      max-width: 304px;
+      transform: translateY(-1px);
+    }
+
+    .error-code {
+      color: #888;
+      font-size: 10px;
+      line-height: 14px;
+      font-weight: 700;
+      margin-bottom: 7px;
+    }
+
+    h1 {
+      color: #303030;
+      font-size: 44px;
+      line-height: 1.08;
+      letter-spacing: -1.1px;
+      font-weight: 700;
+      margin: 0 0 14px;
+      white-space: nowrap;
+    }
+
+    .message {
+      color: #666;
+      font-size: 13px;
+      line-height: 22px;
+      margin: 0;
+    }
+
+    footer {
+      height: 47px;
+      flex: 0 0 47px;
+      border-top: 1px solid #f0f0f0;
+      display: flex;
+      align-items: center;
+      padding: 0 max(8%, calc((100% - 870px) / 2));
+      color: #999;
+      font-size: 9px;
+    }
+
+    @media (max-width: 420px) {
+      .error-content { max-width: 304px; }
+      h1 { font-size: clamp(35px, 10vw, 44px); }
+      footer { padding-left: 24px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="top-rule" aria-hidden="true"></div>
+
+  <main>
+    <section class="error-content" aria-labelledby="error-title">
+      <div class="error-code">ERROR 502</div>
+      <h1 id="error-title">Bad Gateway</h1>
+      <p class="message">
+        The web server received an invalid response from an<br class="desktop-break">
+        upstream server. The page you are trying to access<br class="desktop-break">
+        cannot be displayed right now.
+      </p>
+    </section>
+  </main>
+
+  <footer>Bee1032 Proxy · 502 Bad Gateway</footer>
+</body>
+</html>

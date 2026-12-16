@@ -14,6 +14,8 @@ var (
 	backends         []*Backend
 	weightedBackends []*Backend
 	current          atomic.Uint64
+
+	errOriginDown = errors.New("origin server is down")
 )
 
 func BuildBackends(servers string, transport *http.Transport) (int, error) {
@@ -34,9 +36,16 @@ func BuildBackends(servers string, transport *http.Transport) (int, error) {
 		}
 		b.Proxy = httputil.NewSingleHostReverseProxy(target)
 		b.Proxy.Transport = transport
+		b.Proxy.ModifyResponse = func(resp *http.Response) error {
+			switch resp.StatusCode {
+			case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				return errOriginDown
+			}
+			return nil
+		}
 		b.Proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 			b.Online.Store(false)
-			WriteUnavailable(w)
+			WriteUnavailable(w, r)
 		}
 
 		backends = append(backends, b)
@@ -99,7 +108,7 @@ func ProxyRequest(w http.ResponseWriter, r *http.Request) {
 	b := nextBackend()
 
 	if b == nil {
-		WriteUnavailable(w)
+		WriteUnavailable(w, r)
 		return
 	}
 
