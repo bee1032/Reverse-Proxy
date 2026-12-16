@@ -12,19 +12,3 @@ A simple reverse proxy written in Go.
 ## How It Works
 
 ![Example](https://github.com/bee1032/Reverse-Proxy/blob/main/Example.png)
-
-## Requirements
-
-- Go 1.22+
-- HTTP backend server
-
-## Running
-
-```bash
-go run .
-```
-
-## Configuration
-
-- Backend Address: `localhost:3000`
-- Proxy Port: `8080`
