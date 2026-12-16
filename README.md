@@ -11,7 +11,7 @@ A simple reverse proxy written in Go.
 
 ## How It Works
 
-![Example](example.png)
+![Example](https://github.com/bee1032/Reverse-Proxy/blob/main/Example.png)
 
 ## Requirements
 
