@@ -11,15 +11,7 @@ A simple reverse proxy written in Go.
 
 ## How It Works
 
-```text
-Client
-  |
-  v
-Reverse Proxy (:8080)
-  |
-  v
-Backend (:3000)
-```
+![Example](example.png)
 
 ## Requirements
 
